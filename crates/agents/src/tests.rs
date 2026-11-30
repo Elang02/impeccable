@@ -1767,3 +1767,25 @@ fn antigravity_server_and_line_install_into_a_fresh_root_and_undo_keeps_the_pers
     url.mcp_entries.insert("impeccable".into(), json!("https://example.test/mcp"));
     assert!(validate(&url).is_err());
 }
+
+#[test]
+fn antigravity_status_sees_a_removed_server_through_a_linked_config_folder() {
+    // Catches (Greptile on #1700): a `config` folder linked to one named otherwise, whose resolved
+    // `mcp_config.json` path read as an ordinary JSON file, so status missed a removed server.
+    let home = temp();
+    let root = temp();
+    let dotfiles = temp();
+    std::os::unix::fs::symlink(&dotfiles, root.join("config")).unwrap();
+    let mut s = spec("antigravity", root.clone());
+    s.instruction = None;
+    s.mcp_entries.insert("impeccable".into(), json!({"command": "/x/mcp", "args": ["mcp"], "env": {}, "disabled": false}));
+    validate(&s).unwrap();
+    let j = apply(&s, None, &home, &home.join("journal.json"), None).unwrap();
+    let conflicts = |s: &Spec| -> usize {
+        let v = status(s, Some(&j)).unwrap();
+        v["resources"].as_array().unwrap().iter().filter(|r| r["state"] == "conflict").count()
+    };
+    assert_eq!(conflicts(&s), 0);
+    fs::write(dotfiles.join("mcp_config.json"), br#"{"mcpServers": {}}"#).unwrap();
+    assert_eq!(conflicts(&s), 1);
+}

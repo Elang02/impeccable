@@ -44,7 +44,8 @@ pub(super) fn json_entries_file(s: &Spec, path: &Path) -> bool {
         "cursor" => path.ends_with("mcp.json") || path.ends_with("cli-config.json"),
         "copilot" => path.ends_with("mcp-config.json"),
         "opencode" => path.ends_with("opencode.json"),
-        "antigravity" => path.ends_with("config/mcp_config.json"),
+        // By file name only: a linked `config` folder resolves to a folder named otherwise.
+        "antigravity" => path.ends_with("mcp_config.json"),
         _ => false,
     }
 }

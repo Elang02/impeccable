@@ -43,6 +43,9 @@ const ACCOUNT_VAR: &str = "IMPECCABLE_ACCOUNT_URL";
 struct Target {
     account: &'static str,
     command: String,
+    /// Windows only: the engine's own folder, pinned in every entry. There is no launcher to
+    /// carry it, so an agent started without `IMPECCABLE_HOME` would miss a custom one's sign-in.
+    home: Option<String>,
 }
 thread_local! {
     static TARGET: std::cell::RefCell<Option<Target>> = const { std::cell::RefCell::new(None) };
@@ -98,7 +101,10 @@ fn plist_string(path: &Path, key: &str) -> Option<String> {
 fn init_target(io: &Io) -> Result<()> {
     let account = account_for(io);
     let command = mcp_command(io)?;
-    TARGET.set(Some(Target { account: *account.as_ref().unwrap_or(&ACCOUNTS[0]), command }));
+    let home = (!cfg!(unix))
+        .then(|| impeccable_account::config::impeccable_home(&io.env).map(|h| h.display().to_string()))
+        .flatten();
+    TARGET.set(Some(Target { account: *account.as_ref().unwrap_or(&ACCOUNTS[0]), command, home }));
     account.map(|_| ())
 }
 
@@ -226,10 +232,11 @@ const STOP_HOLD: semver::Version = semver::Version::new(0, 1, 4);
 // Loop 0.2.0 is the first release with the Cursor, Copilot and opencode wake helpers (REN-2057).
 const CLI_WAKE: semver::Version = semver::Version::new(0, 2, 0);
 
-// The first Loop whose helper knows the `antigravity` agent (REN-2509). Loop's own builds are
-// numbered by its station, 26.MMDD.HHMM, which compare newer than every hand-built 0.x; this is
-// held past every Loop published so far until the first one carrying the agent is known.
-const ANTIGRAVITY_WAKE: semver::Version = semver::Version::new(27, 0, 0);
+// The first Loop whose helper knows the `antigravity` agent (REN-2509): station build 26.1126.0158.
+// Loop's own builds are numbered by its station, 26.MMDD.HHMM, read by `loop_version`. No presence
+// hook yet: agy has a prompt-submit event, but the helper's Pair handling of it for Antigravity is
+// unproven (an unnamed payload reads as SessionStart, and its reply covers Claude, Codex and Cursor).
+const ANTIGRAVITY_WAKE: semver::Version = semver::Version::new(26, 1126, 158);
 
 /// A Loop bundle's version as three numbers. Station builds are `26.MMDD.HHMM`, whose `HHMM`
 /// can start with a zero (`26.1126.0905`), which semver refuses: read leniently, so those
@@ -243,6 +250,12 @@ fn loop_version(text: &str) -> Option<semver::Version> {
 /// Where an Antigravity installed as an app only keeps the program Loop wakes ended
 /// conversations through, when `agy` isn't on PATH (relative to `/` and to the home folder).
 const ANTIGRAVITY_APP_SERVER: &str = "Applications/Antigravity.app/Contents/Resources/bin/language_server";
+
+/// The first Loop whose helper reads the person's prompts for Pair (REN-2485): it stamps when the person last
+/// prompted a session, and tells a session the person is pairing with that it may ask in chat. An older helper
+/// exits 0 on the unknown verb, so a wrong gate costs a no-op hook, never a failed prompt. 0.2.2 shipped before the
+/// verb did (REN-2611).
+const PRESENCE: semver::Version = semver::Version::new(0, 2, 3);
 
 /// All harness-specific policy lives here; orchestration below uses these descriptions.
 struct AgentDescription {
@@ -310,6 +323,7 @@ const AGENTS: &[AgentDescription] = &[
             hook("PostToolUse", None, "register", 10, false, None),
             hook("PreToolUse", Some("AskUserQuestion"), "adoption", 2, false, None),
             hook("SessionStart", None, "context", 5, false, Some(semver::Version::new(0, 1, 1))),
+            hook("UserPromptSubmit", None, "presence", 5, false, Some(PRESENCE)),
         ],
     },
     AgentDescription {
@@ -324,6 +338,7 @@ const AGENTS: &[AgentDescription] = &[
             hook("PostToolUse", None, "register", 10, false, None),
             hook("SessionStart", None, "context", 5, false, Some(semver::Version::new(0, 1, 1))),
             hook("Stop", None, "lifecycle", 3600, false, Some(STOP_HOLD)),
+            hook("UserPromptSubmit", None, "presence", 5, false, Some(PRESENCE)),
         ],
     },
     AgentDescription {
@@ -336,6 +351,7 @@ const AGENTS: &[AgentDescription] = &[
             hook("sessionStart", None, "lifecycle", 10, false, Some(CLI_WAKE)),
             hook("afterMCPExecution", None, "register", 10, false, Some(CLI_WAKE)),
             hook("stop", None, "lifecycle", 3600, false, Some(CLI_WAKE)),
+            hook("beforeSubmitPrompt", None, "presence", 5, false, Some(PRESENCE)),
         ],
     },
     AgentDescription {
@@ -404,8 +420,9 @@ impl AgentDescription {
     /// table as the same keys). The account service is always pinned, production included, so
     /// a variable in the agent's own environment never moves it.
     fn mcp_entry(&self) -> Value {
-        let Target { account, command } = target();
-        let env = json!({ ACCOUNT_VAR: account });
+        let Target { account, command, home } = target();
+        let mut env = json!({ ACCOUNT_VAR: account });
+        if let Some(home) = home { env["IMPECCABLE_HOME"] = json!(home); }
         match self.harness {
             "claude" => json!({"type": "stdio", "command": command, "args": ["mcp"], "env": env}),
             "copilot" => json!({"type": "local", "command": command, "args": ["mcp"], "env": env, "tools": ["*"]}),
@@ -1386,6 +1403,9 @@ fn cli(agent: &Agent, args: &[&str]) -> Command {
     cmd.args(args).stdin(Stdio::null());
     match &agent.env {
         Some((k, v)) => {
+            // An agent installed but never run has no home yet, and Codex refuses a CODEX_HOME
+            // that isn't there. A failure here shows as the agent's own refusal.
+            let _ = std::fs::create_dir_all(v);
             cmd.env(k, v);
         }
         None => {

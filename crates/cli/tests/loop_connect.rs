@@ -861,6 +861,36 @@ fn sessions_learn_loop_will_wake_them_only_from_a_loop_that_can_say_so() {
 }
 
 #[test]
+fn prompts_reach_loop_for_pair_only_from_a_loop_that_reads_them() {
+    // Catches (REN-2485): Pair needs to know when the person last prompted each session; the
+    // prompt-submit hook goes in for Claude Code, Codex and Cursor only with a Loop whose helper reads it,
+    // and disconnect takes it out again.
+    for (version, wanted) in [("0.2.2", false), ("0.2.3", true)] {
+        let b = cursor_box(&format!("presence-{version}"));
+        b.install_loop_version(version);
+        fs::create_dir_all(b.home().join(".cursor")).unwrap();
+        let out = b.run(&["loop", "connect"]);
+        assert!(out.status.success(), "{}", text(&out));
+        let read = |file: &str| fs::read_to_string(b.home().join(file)).unwrap_or_default();
+        for (file, event, command) in [
+            (".claude/settings.json", "UserPromptSubmit", " claude presence"),
+            (".codex/hooks.json", "UserPromptSubmit", " codex presence"),
+            (".cursor/hooks.json", "beforeSubmitPrompt", "cursor presence"),
+        ] {
+            let contents = read(file);
+            assert_eq!(contents.contains(command), wanted, "{version} {file}: {contents}");
+            assert_eq!(contents.contains(event), wanted, "{version} {file}: {contents}");
+            assert_eq!(contents.contains(&format!("|| exec '{}' {}", b.home().join("Applications/Impeccable Loop.app/Contents/MacOS/loop-hook").display(), command.trim())), wanted, "{version} {file}: guarded");
+        }
+        assert!(b.run(&["loop", "disconnect"]).status.success());
+        for file in [".claude/settings.json", ".codex/hooks.json", ".cursor/hooks.json"] {
+            let after = read(file);
+            assert!(!after.contains(" presence"), "{file}: {after}");
+        }
+    }
+}
+
+#[test]
 fn codex_waits_for_an_answer_at_the_end_of_a_turn_only_with_a_loop_that_can_hold() {
     // Catches (REN-2057): Codex has no background wake, so a blocking Stop hook holds the
     // turn for Loop's answer; wired for an older helper, it would stall every turn's end.
@@ -2056,7 +2086,7 @@ fn antigravity_connects_through_the_local_server_and_a_named_hook() {
         let mut b = Box::new(name);
         b.env.remove("IMPECCABLE_ANTIGRAVITY_BIN");
         // The first Loop whose helper knows Antigravity (connect's gate).
-        b.install_loop_version("27.0.0");
+        b.install_loop_version("26.1126.0158");
         let executable = if app_only {
             let server = b.home().join("Applications/Antigravity.app/Contents/Resources/bin/language_server");
             fs::create_dir_all(server.parent().unwrap()).unwrap();
@@ -2113,11 +2143,35 @@ fn an_older_loop_gives_antigravity_its_server_but_no_hooks() {
     let mut b = Box::new("agy-old-loop");
     b.env.remove("IMPECCABLE_ANTIGRAVITY_BIN");
     // A station-built Loop from before the helper knew Antigravity.
-    b.install_loop_version("26.1125.0905");
+    b.install_loop_version("26.1126.0157");
     script(&b.root.join("bin/agy"), "#!/bin/sh\nexit 99\n");
     let out = b.run(&["loop", "connect", "--agent", "antigravity", "--no-taste"]);
     assert!(out.status.success(), "{}", text(&out));
     assert!(b.home().join(".gemini/config/mcp_config.json").exists());
     let hooks = fs::read_to_string(b.home().join(".gemini/config/hooks.json")).unwrap_or_default();
     assert!(!hooks.contains("loop-hook"), "{hooks}");
+}
+
+#[test]
+fn codex_installed_but_never_run_still_connects() {
+    // Catches: connect passing a CODEX_HOME that doesn't exist yet, which Codex refuses.
+    let b = Box::new("codex-fresh");
+    b.install_loop();
+    let _ = fs::remove_dir_all(b.home().join(".codex"));
+    script(
+        &b.root.join("bin/codex"),
+        r#"#!/bin/sh
+[ -d "$CODEX_HOME" ] || { echo "no CODEX_HOME" >&2; exit 1; }
+f="$CODEX_HOME/config.toml"
+case "$2" in
+add) printf '\n[mcp_servers.%s]\ncommand = "%s"\nargs = ["mcp"]\n\n[mcp_servers.%s.env]\n%s\n' "$3" "$7" "$3" "$(echo "$5" | sed 's/=/ = "/; s/$/"/')" >> "$f";;
+esac
+exit 0
+"#,
+    );
+    let out = b.run(&["loop", "connect", "--mcp-only", "--agent", "codex", "--json"]);
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout)
+        .unwrap_or_else(|e| panic!("{e}: {}", text(&out)));
+    assert_eq!(v["agents"][0]["result"], "connected", "{v} {}", text(&out));
+    assert!(b.home().join(".codex").is_dir());
 }

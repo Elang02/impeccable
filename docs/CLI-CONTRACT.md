@@ -2576,6 +2576,10 @@ diagnostics; the POSIX wget fallback retains those diagnostics for every failure
   build's `26.MMDD.HHMM` with a leading-zero `HHMM` counts) is 0.1.1 or later it adds a
   synchronous `SessionStart` hook, `loop-hook <agent> context`, which tells a new
   session that Loop will wake it. An older or unreadable bundle gets no such hook.
+  From Loop 0.2.3 it also adds a prompt-submit hook, `loop-hook <agent> presence`
+  (Claude Code and Codex `UserPromptSubmit`, Cursor `beforeSubmitPrompt`, 5 s), for Pair
+  (REN-2485): it stamps when the person last prompted that session, and tells a session
+  the person is pairing with that it may ask in chat. Disconnect takes it out with the rest.
   From Loop 0.1.3, whose own hook reading accepts it, every hook command is
   guarded: `/usr/bin/xattr -p com.apple.quarantine '<helper>' 2>/dev/null |
   /usr/bin/grep -Eq '^[0-9a-fA-F]{2}[0-389abAB][0-9a-fA-F];' || exec '<helper>'
@@ -2755,10 +2759,10 @@ diagnostics; the POSIX wget fallback retains those diagnostics for every failure
   then `/`; it uses `~/.gemini`. The engine journals the local server's entry,
   `mcpServers.impeccable: {command, args, env, disabled: false}`, in `config/mcp_config.json` (removed
   with the hooks on disconnect, the file too when connect created it). From the first Loop whose helper
-  knows the agent (held at 27.0.0 until that station build is known), `config/hooks.json` gets one named hook, `impeccable-loop`, beside any others (the
+  knows the agent (station build 26.1126.0158), `config/hooks.json` gets one named hook, `impeccable-loop`, beside any others (the
   design detector's `impeccable` stays): `SessionStart` `lifecycle` (10 s) and `context` (5 s),
   `PostToolUse` grouped with matcher `call_mcp_tool|mcp_.*` and `register` (10 s), and `Stop`
-  `lifecycle` (3600 s), each `'<helper>' antigravity <kind>` in the guarded form. Older Loops get the
+  `lifecycle` (3600 s), each `'<helper>' antigravity <kind>` in the guarded form; no presence hook yet, until Loop's helper handles Antigravity's prompt-submit event for Pair. Older Loops get the
   server and the line but no hooks (`hooksRequired: false`). The Loop and taste lines go in
   `~/.gemini/GEMINI.md`. `antigravity-install.json` uses the Global layout: `{enabled, harness:
   "antigravity", executable}`, the app's `language_server` for an app-only install.
@@ -3670,3 +3674,79 @@ plain `live-poll` keeps the accept last and prints the receipt on stderr.
 Failures say what could not be saved and how to try again; nothing is queued
 for retry. A telemetry opt-out prints its effective setting and how to turn
 saving back on, once per project per day. Signed-out hints stay unchanged.
+
+## Journeys
+
+`impeccable journeys <workflow | "a goal"> (--url <address> | --pr <n>)`
+starts a journey: someone from the app's cast takes a saved workflow, or the
+goal, through the app at that address. The service runs it. In the person's
+own Chrome it runs through the Impeccable extension, which takes it over from
+the journey's page; `--cloud` runs it in the service's browser. The command
+opens that page, prints each step as it lands, then the result. `--help`
+prints the full usage, options and exit codes.
+
+- `journeys workflows` lists the app's saved workflows.
+- `journeys status <id> [--wait <seconds>]` reads where a journey stands,
+  following it for at most that long first.
+- `journeys stop <id>` calls one off.
+
+The repository is `--repo <owner/name>`, else the checkout's GitHub `origin`;
+the app is `--app <key>`, else `main`. `status` and `stop` need neither.
+
+Exit codes: 0 the journey reached its goal; 1 it ended without getting there,
+failed or was cancelled; 2 it couldn't start (a refusal, bad usage) or the
+command stopped watching (20 minutes, Ctrl-C, no Chrome within 2 minutes);
+3 (`status` only) still going; 4 no sign-in the service takes. With several
+`--device` values the journeys run one after another: 2 if any couldn't
+start, else 1 if any didn't get there, else 0. `--detach` exits 0 once the
+journey has started.
+
+With `--json`, stdout carries exactly one JSON object and every line goes to
+stderr: the result (`finished`, `steps`, `ms`, `doneWhen`, `issues`,
+`replayUrl`, `id`, `state`, `device`, and `error` for a failed journey);
+`{id, state, device, page}` for `--detach`; `{id, state, steps, issues,
+device, page}` for a journey still going; `{journeys: [...]}` for several
+devices; `{error, device?, id?}` for anything that stopped the command, where
+`error` is the service's refusal code or one of `bad-usage`, `not-signed-in`,
+`timeout`, `stopped`, `unreachable`, `outdated`, `unknown`, `not-run`.
+
+Sign-in is `impeccable login`. It requests `journeys:start` only when the
+service lists it in `scopes_supported`. The command never starts a sign-in:
+signed out, expired, or holding a grant without the scope (403
+`insufficient_scope`), it prints one line naming `impeccable login` and exits
+4 without retrying.
+
+Requests, all on the account service with the CLI grant:
+
+- `POST /cli/v1/journeys` with `{repo, app, errand | (goal, doneWhen), url |
+  pr, persona, browser, visitMode, device?}`. `persona` is a slug or `auto`;
+  `browser` is `chrome` or `cloud`; `visitMode` is `new` or `returning`;
+  `device` is `desktop`, `mobile` or `tablet`. The answer is `{id, state,
+  device, page}`.
+- `GET /cli/v1/journeys/<id>` answers `{id, state, steps, outcome, error,
+  device, page?}`. `state` is one of `queued`, `waiting_for_browser`,
+  `walking`, `done`, `failed`, `cancelled`; `outcome` is null until it ends.
+- `POST /cli/v1/journeys/<id>/cancel` with `{}` answers `{id, state}`.
+- `GET /cli/v1/workflows?repo=&app=` answers `{errands: [...]}`;
+  `POST /cli/v1/workflows` saves one for `--save` and answers `{errand}`.
+
+A refusal is `{error: <code>}` and gets one fixed line; no sentence of the
+service's is printed. A 403 `{error: "not-pro"}` (the account has no
+Impeccable Pro) exits 2 like any refusal, and its line names neither Pro nor
+pricing (see "Pro before it's on sale"). A bare 404 reads as journeys not
+being on. A 5xx or no answer is `unreachable`; while following, five in a row
+end the command. Any other code is `unknown`, and an answer whose shape this
+version cannot read is `outdated`: both say to update the CLI.
+
+The CLI never builds a page address. It shows and opens only the `page` the
+service names, and only when that is https (http between a loopback service
+and a loopback page), carries no credentials, and is on the service's own
+host or the site above it. A start answer without such a page is `outdated`.
+For a journey in Chrome that the command is following, it opens the page with
+`from=terminal` added to the query. `IMPECCABLE_NO_BROWSER=1` opens nothing;
+the link is printed either way. Text from the service is printed without its
+control characters.
+
+Ctrl-C, the 20-minute limit and a Chrome that never turns up each post the
+cancel (three-second deadline, best effort) before the command exits. On
+Windows Ctrl-C ends the command without the cancel.

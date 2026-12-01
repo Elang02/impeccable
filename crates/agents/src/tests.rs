@@ -1768,6 +1768,7 @@ fn antigravity_server_and_line_install_into_a_fresh_root_and_undo_keeps_the_pers
     assert!(validate(&url).is_err());
 }
 
+#[cfg(unix)]
 #[test]
 fn antigravity_status_sees_a_removed_server_through_a_linked_config_folder() {
     // Catches (Greptile on #1700): a `config` folder linked to one named otherwise, whose resolved
